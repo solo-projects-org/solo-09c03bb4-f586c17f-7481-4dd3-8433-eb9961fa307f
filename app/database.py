@@ -209,6 +209,32 @@ class Database:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    # ---- 旧日报反查：只扫描某日数据，不触碰其他日期的台账 --------------------
+
+    def list_day_registrations(
+        self, conn: sqlite3.Connection, report_date: str
+    ) -> list[dict[str, Any]]:
+        """该日全部应报航班登记事件（含其所在提交号），按提交顺序返回。"""
+        rows = conn.execute(
+            "SELECT flight_no, created_commit_id AS commit_id"
+            " FROM flights WHERE report_date=?"
+            " ORDER BY created_commit_id, id",
+            (report_date,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def list_day_revisions(
+        self, conn: sqlite3.Connection, report_date: str
+    ) -> list[dict[str, Any]]:
+        """该日全部状态修订事件（含其所在提交号），按提交顺序返回。"""
+        rows = conn.execute(
+            "SELECT flight_no, revision, ingested_at, status, commit_id"
+            " FROM revisions WHERE report_date=?"
+            " ORDER BY commit_id, id",
+            (report_date,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def list_commits(self, conn: sqlite3.Connection) -> list[dict[str, Any]]:
         rows = conn.execute(
             "SELECT id, committed_at FROM commits ORDER BY id"

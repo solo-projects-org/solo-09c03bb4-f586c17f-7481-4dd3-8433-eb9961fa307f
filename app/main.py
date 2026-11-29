@@ -11,10 +11,14 @@ from fastapi.responses import JSONResponse
 
 from .database import Database, aware_iso, parse_iso
 from .domain import RevisionRecord, compute_trial
+from .lookup import LookupEvent, lookup_ledger
 from .schemas import (
     CommitOut,
     FlightIngestRequest,
     FlightTrialOut,
+    LedgerLookupOut,
+    LedgerLookupRequest,
+    MatchedRangeOut,
     RevisionIngestRequest,
     SimpleAck,
     TransitionOut,
@@ -137,6 +141,68 @@ def get_commit(commit_id: int, db: Database = Depends(get_db)) -> CommitOut:
     if row is None:
         raise HTTPException(status_code=404, detail=f"提交 {commit_id} 不存在")
     return CommitOut(id=row["id"], committed_at=parse_iso(row["committed_at"]))
+
+
+# ---- 旧日报反查台账提交 ------------------------------------------------------
+
+
+@app.post("/api/ledger-lookups", response_model=LedgerLookupOut)
+def reverse_lookup_ledger(
+    payload: LedgerLookupRequest, db: Database = Depends(get_db)
+) -> LedgerLookupOut:
+    """用旧日报（日期、复核时刻、逐班状态）反查可能用过的台账提交区间。
+
+    只读、不产生新提交：在同一连接内取查验开始时的提交号上界，之后即使
+    继续补录，本次结果也不受影响。只扫描该日的登记与修订事件。
+    """
+    report_date = payload.report_date.isoformat()
+    expected = {item.flight_no: item.status for item in payload.flight_statuses}
+
+    with db.connect() as conn:
+        # 提交号上界以本次查验开始时已提交的台账为准
+        upper_commit_id = db.latest_commit_id(conn)
+        registrations = db.list_day_registrations(conn, report_date)
+        revisions = db.list_day_revisions(conn, report_date)
+
+    events: list[LookupEvent] = [
+        LookupEvent(
+            commit_id=int(r["commit_id"]),
+            kind="register",
+            flight_no=r["flight_no"],
+        )
+        for r in registrations
+    ]
+    events.extend(
+        LookupEvent(
+            commit_id=int(r["commit_id"]),
+            kind="revision",
+            flight_no=r["flight_no"],
+            revision=r["revision"],
+            ingested_at=parse_iso(r["ingested_at"]),
+            status=r["status"],
+        )
+        for r in revisions
+    )
+
+    result = lookup_ledger(
+        expected=expected,
+        events=events,
+        review_at=payload.review_at,
+        upper_commit_id=upper_commit_id,
+    )
+
+    return LedgerLookupOut(
+        report_date=report_date,
+        review_at=payload.review_at,
+        upper_commit_id=result.upper_commit_id,
+        matched_ranges=[
+            MatchedRangeOut(
+                first_commit_id=rng.first_commit_id,
+                last_commit_id=rng.last_commit_id,
+            )
+            for rng in result.matched_ranges
+        ],
+    )
 
 
 # ---- 试算 -------------------------------------------------------------------

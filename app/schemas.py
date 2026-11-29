@@ -7,6 +7,7 @@ from typing import Literal
 from pydantic import AwareDatetime, BaseModel, Field, field_validator, model_validator
 
 from .domain import normalize_status
+from .lookup import normalize_lookup_status
 
 StatusLiteral = Literal["ON_TIME", "DELAYED", "CANCELLED", "准点", "延误", "取消"]
 
@@ -93,6 +94,58 @@ class TrialOut(BaseModel):
 class CommitOut(BaseModel):
     id: int
     committed_at: datetime
+
+
+class LookupFlightStatus(BaseModel):
+    """旧离港日报里某个应报航班的逐班状态（缺报用 MISSING/缺报）。"""
+
+    flight_no: str = Field(..., min_length=1)
+    status: Literal[
+        "ON_TIME", "DELAYED", "CANCELLED", "MISSING",
+        "准点", "延误", "取消", "缺报",
+    ]
+
+    @field_validator("status")
+    @classmethod
+    def _normalize_status(cls, v: str) -> str:
+        return normalize_lookup_status(v)
+
+    @field_validator("flight_no")
+    @classmethod
+    def _strip_flight(cls, v: str) -> str:
+        return v.strip()
+
+
+class LedgerLookupRequest(BaseModel):
+    """旧日报反查：日报日期 + 复核时刻 + 逐班状态（键集合即应报名单）。"""
+
+    report_date: date
+    review_at: AwareDatetime = Field(..., description="旧日报复核时刻，带时区")
+    flight_statuses: list[LookupFlightStatus] = Field(..., min_length=1)
+
+    @field_validator("flight_statuses")
+    @classmethod
+    def _dedupe_flights(cls, values: list[LookupFlightStatus]) -> list[LookupFlightStatus]:
+        seen: set[str] = set()
+        for item in values:
+            if item.flight_no in seen:
+                raise ValueError(f"航班 {item.flight_no} 的逐班状态重复")
+            seen.add(item.flight_no)
+        return values
+
+
+class MatchedRangeOut(BaseModel):
+    first_commit_id: int
+    last_commit_id: int
+
+
+class LedgerLookupOut(BaseModel):
+    report_date: str
+    review_at: datetime
+    upper_commit_id: int | None = Field(
+        ..., description="本次查验的提交号上界：查验开始时已提交的最大提交号"
+    )
+    matched_ranges: list[MatchedRangeOut]
 
 
 class SimpleAck(BaseModel):
